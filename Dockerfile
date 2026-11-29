@@ -3,10 +3,10 @@
 # Toolchain images for building and validating code that ships multi-versioned CPU kernels and
 # NVIDIA and AMD GPU code in one package. FatWheels' CI runs in them, and so can any other project's.
 #
-# - `cpu`: Clang 23, GCC 15, static QEMU user-mode, GCC 15 sysroots and, on x86-64, Intel SDE, to cross-compile
-#   every CPU capability and run it under emulation.
+# - `cpu`: Clang 23, GCC 16.2 and 15, CMake 4.4.5, static QEMU user-mode, GCC 15 sysroots and, on x86-64, Intel SDE,
+#   to cross-compile every CPU capability and run it under emulation.
 # - `verify`: GenMC, Spin and the Clang 22 that GenMC compiles its clients with, to model-check concurrent code.
-# - `gpu`: CUDA 13.5, plus ROCm 10.0 on x86-64, to compile NVIDIA and AMD device code side by side.
+# - `gpu`: CUDA 13.5, plus ROCm 10.0 on x86-64, and CMake 4.4.5, to compile NVIDIA and AMD device code side by side.
 #
 # Each publishes as `ghcr.io/ashvardanian/fatwheels:<target>-<commit>`, and every pin is an `ARG`.
 
@@ -57,6 +57,34 @@ RUN curl -fsSLo /tmp/qemu.tar.xz "https://download.qemu.org/qemu-${QEMU_VERSION}
         --target-list=aarch64-linux-user,x86_64-linux-user,riscv64-linux-user,loongarch64-linux-user,ppc64le-linux-user && \
     make -j"${JOBS:-$(nproc)}" install
 
+# Ubuntu's `gcc-16` is a trunk snapshot, so the release builds from source once and the registry cache keeps it.
+FROM ${UBUNTU} AS gcc
+ARG GCC_VERSION=16.2.0
+ARG GCC_SHA256=e6738e29597f733270731aa90600f37ffdc045079dfc27ec7e8192cc81085c3e
+ARG JOBS=
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl xz-utils build-essential libgmp-dev libmpfr-dev libmpc-dev && \
+    curl -fsSLo /tmp/gcc.tar.xz "https://ftp.gnu.org/gnu/gcc/gcc-${GCC_VERSION}/gcc-${GCC_VERSION}.tar.xz" && \
+    echo "${GCC_SHA256}  /tmp/gcc.tar.xz" | sha256sum -c - && \
+    tar -xJf /tmp/gcc.tar.xz -C /tmp && mkdir /tmp/gcc-build && cd /tmp/gcc-build && \
+    "/tmp/gcc-${GCC_VERSION}/configure" --prefix=/opt/gcc --program-suffix="-${GCC_VERSION%.*}" \
+        --enable-languages=c,c++ --disable-multilib --disable-bootstrap && \
+    make -j"${JOBS:-$(nproc)}" && make install-strip && \
+    cd / && rm -rf /tmp/gcc.tar.xz "/tmp/gcc-${GCC_VERSION}" /tmp/gcc-build
+
+# Ubuntu's CMake predates the `CUDA_STANDARD 23` mapping that 4.3 added for NVCC 13.3 and newer.
+FROM ${UBUNTU} AS cmake
+ARG CMAKE_VERSION=4.4.5
+ARG CMAKE_SHA256_AARCH64=301d5063ab259577c1b57ce5490b1aab9ea5c56dc4c822f73499553dab94925f
+ARG CMAKE_SHA256_X86_64=ed85135c5a5135b45e50423cb406dea04ca3338da0b8ef3c9ede963559680be0
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && \
+    machine=$(uname -m) && \
+    curl -fsSLo /tmp/cmake.tar.gz \
+        "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-${machine}.tar.gz" && \
+    if [ "$machine" = aarch64 ]; then sum=${CMAKE_SHA256_AARCH64}; else sum=${CMAKE_SHA256_X86_64}; fi && \
+    echo "${sum}  /tmp/cmake.tar.gz" | sha256sum -c - && \
+    mkdir -p /opt/cmake && tar -xzf /tmp/cmake.tar.gz --strip-components=1 -C /opt/cmake
+
 # SDE emulates the x86 capabilities QEMU lacks, AVX-512 and AMX among them; Intel's licence allows redistributing it
 # unmodified with its notices, which stay in `/opt/sde/Licenses`.
 FROM ${UBUNTU} AS sde-amd64
@@ -78,13 +106,14 @@ ARG LLVM
 # Every stage inherits Ubuntu's own title, description and version labels unless it sets its own.
 LABEL org.opencontainers.image.source=https://github.com/ashvardanian/FatWheels \
       org.opencontainers.image.title="FatWheels CPU" \
-      org.opencontainers.image.description="Clang 23, GCC 15, QEMU, SDE and cross sysroots to build and emulate CPU capabilities" \
+      org.opencontainers.image.description="Clang 23, GCC 16.2 and 15, CMake 4.4.5, QEMU, SDE and cross sysroots to build and emulate CPU capabilities" \
       org.opencontainers.image.version=""
 ENV DEBIAN_FRONTEND=noninteractive
 COPY --from=scripts /install-llvm /usr/local/bin/install-llvm
 COPY --from=scripts /dpkg-excludes /etc/dpkg/dpkg.cfg.d/fatwheels
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl gnupg git cmake ninja-build make python3 python3-pytest xz-utils binutils gcc-15 g++-15 && \
+        ca-certificates curl gnupg git ninja-build make python3 python3-pytest xz-utils binutils \
+        gcc-15 g++-15 && \
     install-llvm "${LLVM}" && \
     apt-get install -y --no-install-recommends "libomp-${LLVM}-dev" && \
     rm -rf /var/lib/apt/lists/*
@@ -99,6 +128,11 @@ COPY --from=qemu /opt/qemu/bin/ /usr/local/bin/
 RUN for emulator in /usr/local/bin/qemu-*; do ln -s "${emulator##*/}" "${emulator}-static"; done
 COPY --from=sde /opt/sde /opt/sde
 RUN if [ -x /opt/sde/sde64 ]; then ln -s /opt/sde/sde64 /usr/local/bin/sde64; else rm -r /opt/sde; fi
+# Last, so a GCC or CMake bump rebuilds only these layers; the loader takes GCC 16.2's newer libstdc++.
+COPY --from=cmake /opt/cmake /opt/cmake
+COPY --from=gcc /opt/gcc /opt/gcc
+RUN realpath "$(dirname "$(/opt/gcc/bin/g++-16.2 -print-file-name=libstdc++.so.6)")" >/etc/ld.so.conf.d/00-gcc.conf && ldconfig
+ENV PATH=/opt/cmake/bin:/opt/gcc/bin:${PATH}
 
 # GenMC v0.20 supports LLVM 19 to 22, and its passes lack the `printPipeline` LLVM 23's pass manager requires, so the
 # model checker and its clients compile with Clang 22 until a GenMC release supports 23.
@@ -172,13 +206,13 @@ ARG CUDA=13.5
 ARG LLVM
 LABEL org.opencontainers.image.source=https://github.com/ashvardanian/FatWheels \
       org.opencontainers.image.title="FatWheels GPU" \
-      org.opencontainers.image.description="CUDA 13.5, plus ROCm 10.0 on x86-64, for NVIDIA and AMD device code" \
+      org.opencontainers.image.description="CUDA 13.5, plus ROCm 10.0 on x86-64, and CMake 4.4.5, for NVIDIA and AMD device code" \
       org.opencontainers.image.version=""
 ENV DEBIAN_FRONTEND=noninteractive
 COPY --from=scripts /install-llvm /usr/local/bin/install-llvm
 COPY --from=scripts /dpkg-excludes /etc/dpkg/dpkg.cfg.d/fatwheels
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl gnupg git cmake ninja-build make python3 python3-dev python3-pytest python3-venv xz-utils binutils && \
+        ca-certificates curl gnupg git ninja-build make python3 python3-dev python3-pytest python3-venv xz-utils binutils && \
     repository=https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604 && \
     platform=$(uname -m | sed 's/aarch64/sbsa/') && \
     curl -fsSLo /tmp/cuda-keyring.deb "${repository}/${platform}/cuda-keyring_1.1-1_all.deb" && \
@@ -195,4 +229,13 @@ RUN if [ -d /opt/rocm/core/lib ]; then \
         ln -s core/lib/llvm /opt/rocm/llvm && ln -s core/lib/llvm/amdgcn /opt/rocm/amdgcn && \
         echo /opt/rocm/core/lib >/etc/ld.so.conf.d/rocm.conf && ldconfig; \
     else rm -r /opt/rocm; fi
-ENV PATH=/usr/local/cuda-${CUDA}/bin:${PATH} CUDAHOSTCXX=clang++-22
+COPY --from=cmake /opt/cmake /opt/cmake
+ENV PATH=/opt/cmake/bin:/usr/local/cuda-${CUDA}/bin:${PATH} CUDAHOSTCXX=clang++-22
+# Fails the build unless CMake's `CUDA_STANDARD 23` reaches NVCC as C++23.
+RUN check=$(mktemp -d) && \
+    printf '%s\n' 'cmake_minimum_required(VERSION 3.28)' 'project(cuda_standard LANGUAGES CUDA)' \
+        'add_library(cuda_standard OBJECT check.cu)' \
+        'set_target_properties(cuda_standard PROPERTIES CUDA_STANDARD 23 CUDA_STANDARD_REQUIRED ON)' >"$check/CMakeLists.txt" && \
+    printf '%s\n' 'static_assert(__cplusplus > 202002L);' '__global__ void check() {}' >"$check/check.cu" && \
+    cmake -S "$check" -B "$check/build" -G Ninja -D CMAKE_CUDA_ARCHITECTURES=80 >/dev/null && \
+    cmake --build "$check/build" && rm -rf "$check"

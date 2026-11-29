@@ -70,11 +70,11 @@ if fatwheels.cuda:
 
 Three images, built from the `Dockerfile` here, carry every tool the checks need and serve other projects' CI as they are:
 
-| Tag      | Platforms    | Contents                                                                              |
-| :------- | :----------- | :------------------------------------------------------------------------------------ |
-| `cpu`    | amd64, arm64 | Ubuntu 26.04, Clang 23, GCC 15, CMake, Ninja, static QEMU, GCC 15 sysroots, Intel SDE |
-| `verify` | amd64, arm64 | Ubuntu 26.04, GenMC v0.20, Spin 6.5.3, Clang 22 for GenMC and its clients             |
-| `gpu`    | amd64, arm64 | CUDA 13.5, Clang 23, Clang 22 to host NVCC, and on amd64 ROCm 10.0                    |
+| Tag      | Platforms    | Contents                                                                                             |
+| :------- | :----------- | :--------------------------------------------------------------------------------------------------- |
+| `cpu`    | amd64, arm64 | Ubuntu 26.04, Clang 23, GCC 16.2 and 15, CMake 4.4.5, Ninja, static QEMU, GCC 15 sysroots, Intel SDE |
+| `verify` | amd64, arm64 | Ubuntu 26.04, GenMC v0.20, Spin 6.5.3, Clang 22 for GenMC and its clients                            |
+| `gpu`    | amd64, arm64 | CUDA 13.5, Clang 23, Clang 22 to host NVCC, CMake 4.4.5, and on amd64 ROCm 10.0                      |
 
 Each image has one command:
 
@@ -88,7 +88,7 @@ The `cpu` checks build x86 natively, run Skylake and Sapphire Rapids under SDE, 
 Intel's licence allows redistributing SDE unmodified, and its notices ship in `/opt/sde/Licenses`.
 AMD publishes ROCm for x86-64 alone, so the Arm `gpu` image carries CUDA only.
 NVCC's front end rejects libstdc++ 15's `<atomic>` under a Clang 23 host, so `gpu` sets `CUDAHOSTCXX=clang++-22`, and GenMC v0.20 in `verify` does not compile against LLVM 23.
-Every pin is an `ARG`: `UBUNTU`, `ROCM` and `LLVM` at the top of the file, and `QEMU_VERSION`, `SDE_VERSION`, `GENMC_COMMIT`, `SPIN_COMMIT` and `CUDA` with their checksums in their stages.
+Every pin is an `ARG`: `UBUNTU`, `ROCM` and `LLVM` at the top of the file, and `QEMU_VERSION`, `SDE_VERSION`, `GCC_VERSION`, `CMAKE_VERSION`, `GENMC_COMMIT`, `SPIN_COMMIT` and `CUDA` with their checksums in their stages.
 
 ## Publishing
 
