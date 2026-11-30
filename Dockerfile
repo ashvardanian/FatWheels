@@ -7,6 +7,8 @@
 #   and, on x86-64, Intel SDE, to cross-compile every CPU capability and run it under emulation.
 # - `verify`: GenMC, Spin and the Clang 22 that GenMC compiles its clients with, to model-check concurrent code.
 # - `gpu`: CUDA 13.5, plus ROCm 10.0 on x86-64, and CMake 4.4.5, to compile NVIDIA and AMD device code side by side.
+# - `manylinux`: PyPA's manylinux with GCC 15, to build Python wheels.
+# - `rust`, `wasm`, `android`: SDK images over `cpu`, adding Rust, the WebAssembly toolchains and the Android NDK.
 #
 # Each publishes as `ghcr.io/ashvardanian/fatwheels:<target>-<commit>`, and every pin is an `ARG`.
 
@@ -15,6 +17,9 @@ ARG UBUNTU=ubuntu:26.04
 ARG ROCM=rocm/dev-ubuntu-26.04:10.0.0-full
 ARG LLVM=23
 ARG TARGETARCH
+# The SDK images' bases: local stages by default, the just-published images when CI builds them.
+ARG CPU_BASE=cpu
+ARG RUST_BASE=rust
 
 # Installs the given packages of one LLVM major version from apt.llvm.org, by default Clang, LLD, the LLVM tools and
 # the sanitizer runtimes.
@@ -99,6 +104,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
         riscv/sysroot riscv/lib/gcc riscv/riscv32-unknown-linux-gnu/include riscv/riscv32-unknown-linux-gnu/lib && \
     rm /tmp/riscv32.tar.xz
 
+# FreeBSD packages no CMake new enough for the floor, so its jobs cross-compile here with Clang and only run in a FreeBSD
+# VM. The sysroot keeps the headers, shared libraries and link-time archives, not FreeBSD's own Clang or static libraries.
+FROM ${UBUNTU} AS freebsd
+ARG FREEBSD_RELEASE=15.1
+ARG FREEBSD_SHA256=3768988b151c20f965679062b065c63a977d6bbb9f47fd83695ec2c40790c18f
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils && \
+    curl -fsSLo /tmp/base.txz "https://download.freebsd.org/releases/amd64/${FREEBSD_RELEASE}-RELEASE/base.txz" && \
+    echo "${FREEBSD_SHA256}  /tmp/base.txz" | sha256sum -c - && \
+    mkdir -p /opt/freebsd && tar -xJf /tmp/base.txz -C /opt/freebsd ./usr/include ./usr/lib ./lib 2>/dev/null && \
+    rm -rf /tmp/base.txz /opt/freebsd/usr/lib/clang /opt/freebsd/usr/lib/libprivate* /opt/freebsd/usr/lib/debug && \
+    find /opt/freebsd/usr/lib -maxdepth 1 -name '*.a' ! -name 'lib*_nonshared.a' ! -name 'libcompiler_rt.a' \
+        ! -name 'libgcc*.a' ! -name 'libcxxrt.a' -delete
+
 # SDE emulates the x86 capabilities QEMU lacks, AVX-512 and AMX among them; Intel's licence allows redistributing it
 # unmodified with its notices, which stay in `/opt/sde/Licenses`.
 FROM ${UBUNTU} AS sde-amd64
@@ -128,7 +146,8 @@ COPY --from=scripts /install-llvm /usr/local/bin/install-llvm
 COPY --from=scripts /dpkg-excludes /etc/dpkg/dpkg.cfg.d/fatwheels
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl gnupg git ninja-build make python3 python3-pytest xz-utils binutils \
-        gcc-15 g++-15 "clang-${LLVM_FLOOR}" "lld-${LLVM_FLOOR}" "libc++-${LLVM_FLOOR}-dev" "libc++abi-${LLVM_FLOOR}-dev" && \
+        gcc-15 g++-15 "clang-${LLVM_FLOOR}" "lld-${LLVM_FLOOR}" "libc++-${LLVM_FLOOR}-dev" "libc++abi-${LLVM_FLOOR}-dev" \
+        libblocksruntime-dev pkg-config $([ "$(uname -m)" = x86_64 ] && echo qemu-system-x86) && \
     install-llvm "${LLVM}" && \
     apt-get install -y --no-install-recommends "libomp-${LLVM}-dev" && \
     printf '%s\n' '#include <atomic>' '#include <utility>' 'enum class ready_t { yes_k = 1 };' \
@@ -149,6 +168,7 @@ RUN native=$(uname -m | tr _ -) && \
     packages="$packages g++-15-arm-linux-gnueabihf g++-15-i686-linux-gnu g++-15-s390x-linux-gnu g++-15-powerpc-linux-gnu" && \
     packages="$packages g++-16-loongarch64-linux-gnu g++-16-powerpc64le-linux-gnu g++-16-arm-linux-gnueabihf" && \
     apt-get update && apt-get install -y --no-install-recommends $packages && \
+    strip --strip-unneeded /usr/libexec/gcc-cross/*/*/cc1 /usr/libexec/gcc-cross/*/*/cc1plus /usr/libexec/gcc-cross/*/*/lto1 && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=qemu /opt/qemu/bin/ /usr/local/bin/
 RUN for emulator in /usr/local/bin/qemu-*; do ln -s "${emulator##*/}" "${emulator}-static"; done && \
@@ -160,6 +180,7 @@ RUN for emulator in /usr/local/bin/qemu-*; do ln -s "${emulator##*/}" "${emulato
     done && rm /tmp/cross
 COPY --from=sde /opt/sde /opt/sde
 COPY --from=riscv32 /opt/riscv32 /opt/riscv32
+COPY --from=freebsd /opt/freebsd /opt/freebsd
 RUN if [ -x /opt/sde/sde64 ]; then ln -s /opt/sde/sde64 /usr/local/bin/sde64; else rm -r /opt/sde; fi
 # Last, so a GCC or CMake bump rebuilds only these layers; the loader takes GCC 16.2's newer libstdc++.
 COPY --from=cmake /opt/cmake /opt/cmake
@@ -167,6 +188,156 @@ COPY --from=gcc /opt/gcc /opt/gcc
 RUN realpath "$(dirname "$(/opt/gcc/bin/g++-16.2 -print-file-name=libstdc++.so.6)")" >/etc/ld.so.conf.d/00-gcc.conf && ldconfig
 # Unversioned `clang`, `lld` and the LLVM tools are the current release; a job picks another compiler through CC and CXX.
 ENV PATH=/opt/cmake/bin:/opt/gcc/bin:/usr/lib/llvm-${LLVM}/bin:${PATH} CC=clang CXX=clang++
+# Fails the build unless Clang links a threaded C++23 program against the FreeBSD sysroot.
+RUN printf '%s\n' '#include <format>' '#include <thread>' '#include <utility>' 'enum class ready_t { yes_k = 1 };' \
+        'int main() { std::thread([] {}).join(); return std::format("{}", std::to_underlying(ready_t::yes_k)) != "1"; }' | \
+        clang++ --target=x86_64-unknown-freebsd15 --sysroot=/opt/freebsd -fuse-ld=lld -std=c++23 -pthread -x c++ - \
+            -o /tmp/freebsd && rm /tmp/freebsd
+
+# Language and platform SDKs layer over `cpu`. Published builds pass the `cpu` image just pushed as `CPU_BASE`, and the
+# `rust` one as `RUST_BASE`, so their C layer is that image's, byte for byte.
+FROM ${CPU_BASE} AS rust
+ARG RUST=1.100.1
+ARG RUSTUP_VERSION=1.29.3
+ARG RUSTUP_SHA256_AARCH64=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+ARG RUSTUP_SHA256_X86_64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+LABEL org.opencontainers.image.title="FatWheels Rust" \
+      org.opencontainers.image.description="The cpu image plus Rust ${RUST} with clippy, rustfmt, and its Armv7 and i686 targets"
+# Cargo links with the compilers the image names, as it otherwise calls a bare `cc` the image does not carry.
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:${PATH} \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang \
+    CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc-15 \
+    CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER=i686-linux-gnu-gcc-15
+RUN arch=$(uname -m) && sha=$([ "$arch" = aarch64 ] && echo "$RUSTUP_SHA256_AARCH64" || echo "$RUSTUP_SHA256_X86_64") && \
+    curl -fsSLo /tmp/rustup-init \
+        "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${arch}-unknown-linux-gnu/rustup-init" && \
+    echo "$sha  /tmp/rustup-init" | sha256sum -c - && chmod +x /tmp/rustup-init && \
+    /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST}" --component clippy,rustfmt \
+        --target armv7-unknown-linux-gnueabihf,i686-unknown-linux-gnu && \
+    rm /tmp/rustup-init && \
+    cargo new -q --vcs none /tmp/check && \
+    cargo build -q --offline --manifest-path /tmp/check/Cargo.toml && /tmp/check/target/debug/check && \
+    cargo build -q --offline --manifest-path /tmp/check/Cargo.toml --target armv7-unknown-linux-gnueabihf && \
+    qemu-arm -L /usr/arm-linux-gnueabihf /tmp/check/target/armv7-unknown-linux-gnueabihf/debug/check && \
+    cargo build -q --offline --manifest-path /tmp/check/Cargo.toml --target i686-unknown-linux-gnu && \
+    qemu-i386 -L /usr/i686-linux-gnu /tmp/check/target/i686-unknown-linux-gnu/debug/check && rm -rf /tmp/check
+
+FROM ${RUST_BASE} AS wasm
+ARG EMSCRIPTEN=6.0.9
+ARG EMSDK_COMMIT=5eb0bde7585670252e8ba05e9d361627bffd08b5
+ARG WASI_SDK=34
+ARG WASI_SDK_SHA256_AARCH64=f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971
+ARG WASI_SDK_SHA256_X86_64=b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
+ARG WASMTIME=50.0.1
+ARG WASMTIME_SHA256_AARCH64=d737e077416d78fbfb0a008229ec27d6a0fd5a4924874b8c38b293c850cf4094
+ARG WASMTIME_SHA256_X86_64=685466455dd42a14774a86c36c8f2e45cbb9bd6d92a850139315df60a75498a5
+# wasi-threads runs on Wasmtime 46 and older, so threaded programs run under the 36 LTS line, as `wasmtime-threads`.
+ARG WASMTIME_THREADS=36.0.20
+ARG WASMTIME_THREADS_SHA256_AARCH64=5b98344e0d53758b0584dda6b57afbf26a86ba3b5bbd38f9b0003b2a23b3761a
+ARG WASMTIME_THREADS_SHA256_X86_64=66d843c88cd9ecd5ca31004301ee337b8750bf08a839d06c2e7598e531b06de8
+ARG WASMER=7.5.0
+ARG WASMER_SHA256_AARCH64=903dadb34ba984d981a9bdd2ed1e456dab862c4489d65d2498ad5e7cf1a1fe87
+ARG WASMER_SHA256_X86_64=23f99818deaad93859f8bb8292af81f0c39f25aea19eaccfb72fc7c9e8a3fae9
+LABEL org.opencontainers.image.title="FatWheels Wasm" \
+      org.opencontainers.image.description="The rust image plus its Wasm targets, Emscripten ${EMSCRIPTEN}, WASI SDK ${WASI_SDK}, Wasmtime ${WASMTIME} and Wasmer ${WASMER}"
+RUN rustup target add wasm32-wasip1 wasm32-wasip1-threads wasm32-unknown-unknown
+# Emscripten keeps its prebuilt `cache` sysroot, which every job would otherwise rebuild, and drops the editor and
+# fuzzing tools; the WASI SDK drops the sysroots past Preview 1.
+RUN git init -q /opt/emsdk && \
+    git -C /opt/emsdk fetch -q --depth 1 https://github.com/emscripten-core/emsdk "${EMSDK_COMMIT}" && \
+    git -C /opt/emsdk checkout -q FETCH_HEAD && \
+    /opt/emsdk/emsdk install "${EMSCRIPTEN}" >/dev/null && /opt/emsdk/emsdk activate "${EMSCRIPTEN}" >/dev/null && \
+    ln -s /opt/emsdk/node/*/bin/node /opt/emsdk/node/*/bin/npm /opt/emsdk/node/*/bin/npx /usr/local/bin/ && \
+    rm -rf /opt/emsdk/.git /opt/emsdk/downloads /opt/emsdk/upstream/emscripten/test \
+        /opt/emsdk/upstream/bin/clangd /opt/emsdk/upstream/bin/clang-scan-deps /opt/emsdk/upstream/bin/wasm-fuzz-* \
+        /opt/emsdk/upstream/bin/wasm-reduce /opt/emsdk/upstream/bin/wasm-shell
+RUN arch=$(uname -m) && pick() { [ "$arch" = aarch64 ] && echo "$1" || echo "$2"; } && \
+    sdk_arch=$(pick arm64 x86_64) && \
+    curl -fsSLo /tmp/wasi-sdk.tar.gz \
+        "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK}/wasi-sdk-${WASI_SDK}.0-${sdk_arch}-linux.tar.gz" && \
+    echo "$(pick "$WASI_SDK_SHA256_AARCH64" "$WASI_SDK_SHA256_X86_64")  /tmp/wasi-sdk.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/wasi-sdk.tar.gz -C /opt && mv "/opt/wasi-sdk-${WASI_SDK}.0-${sdk_arch}-linux" /opt/wasi-sdk && \
+    rm -rf /tmp/wasi-sdk.tar.gz /opt/wasi-sdk/share/wasi-sysroot/*/wasm32-wasip2 /opt/wasi-sdk/share/wasi-sysroot/*/wasm32-wasip3 \
+        /opt/wasi-sdk/share/wasi-sysroot/experimental-coop-threads /opt/wasi-sdk/lib/liblldb* && \
+    for runtime in "${WASMTIME}:wasmtime:$(pick "$WASMTIME_SHA256_AARCH64" "$WASMTIME_SHA256_X86_64")" \
+            "${WASMTIME_THREADS}:wasmtime-threads:$(pick "$WASMTIME_THREADS_SHA256_AARCH64" "$WASMTIME_THREADS_SHA256_X86_64")"; do \
+        version=${runtime%%:*} && rest=${runtime#*:} && name=${rest%%:*} && sha=${rest#*:} && \
+        curl -fsSLo /tmp/wasmtime.tar.xz \
+            "https://github.com/bytecodealliance/wasmtime/releases/download/v${version}/wasmtime-v${version}-${arch}-linux.tar.xz" && \
+        echo "$sha  /tmp/wasmtime.tar.xz" | sha256sum -c - && \
+        tar -xJf /tmp/wasmtime.tar.xz -O "wasmtime-v${version}-${arch}-linux/wasmtime" >"/usr/local/bin/$name" && \
+        chmod +x "/usr/local/bin/$name" && rm /tmp/wasmtime.tar.xz || exit 1; \
+    done && \
+    curl -fsSLo /tmp/wasmer.tar.gz \
+        "https://github.com/wasmerio/wasmer/releases/download/v${WASMER}/wasmer-linux-$(pick aarch64 amd64).tar.gz" && \
+    echo "$(pick "$WASMER_SHA256_AARCH64" "$WASMER_SHA256_X86_64")  /tmp/wasmer.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/wasmer.tar.gz -C /usr/local bin/wasmer && rm /tmp/wasmer.tar.gz
+ENV EMSDK=/opt/emsdk EM_CONFIG=/opt/emsdk/.emscripten WASI_SDK_PATH=/opt/wasi-sdk PATH=/opt/emsdk/upstream/emscripten:${PATH}
+# Fails the build unless Emscripten, the WASI SDK and Rust each build a program, single- and multi-threaded for WASI,
+# that Node, Wasmtime and Wasmer run to the expected output and a zero exit.
+RUN printf '%s\n' '#include <cstdio>' '#include <thread>' '#include <utility>' 'enum class ready_t { yes_k = 1 };' \
+        'int main() { int ready = 0; std::thread([&] { ready = std::to_underlying(ready_t::yes_k); }).join();' \
+        '    std::printf("%d\n", ready); }' >/tmp/check.cpp && \
+    printf '%s\n' 'fn main() { let ready = std::thread::spawn(|| 1).join().unwrap(); println!("{ready}"); }' >/tmp/check.rs && \
+    threads='-W threads=y -S threads=y' && \
+    em++ -std=c++23 -pthread /tmp/check.cpp -o /tmp/check.js && out=$(node /tmp/check.js) && test "$out" = 1 && \
+    /opt/wasi-sdk/bin/clang++ -std=c++23 -fno-exceptions --target=wasm32-wasip1-threads -pthread \
+        -Wl,--import-memory,--export-memory,--max-memory=67108864 /tmp/check.cpp -o /tmp/check-threads.wasm && \
+    out=$(wasmtime-threads run $threads /tmp/check-threads.wasm) && test "$out" = 1 && \
+    rustc --edition 2024 --target wasm32-wasip1-threads /tmp/check.rs -o /tmp/check-threads-rust.wasm && \
+    out=$(wasmtime-threads run $threads /tmp/check-threads-rust.wasm) && test "$out" = 1 && \
+    printf '%s\n' '#include <cstdio>' 'int main() { std::printf("1\n"); }' >/tmp/check.cpp && \
+    /opt/wasi-sdk/bin/clang++ -std=c++23 -fno-exceptions /tmp/check.cpp -o /tmp/check.wasm && \
+    out=$(wasmtime /tmp/check.wasm) && test "$out" = 1 && out=$(wasmer run /tmp/check.wasm) && test "$out" = 1 && \
+    printf '%s\n' 'fn main() { println!("1"); }' >/tmp/check.rs && \
+    rustc --edition 2024 --target wasm32-wasip1 /tmp/check.rs -o /tmp/check-rust.wasm && \
+    out=$(wasmtime /tmp/check-rust.wasm) && test "$out" = 1 && \
+    rustc --edition 2024 --target wasm32-unknown-unknown --crate-type cdylib /tmp/check.rs -o /tmp/check-rust-unknown.wasm && \
+    rm -f /tmp/check*
+
+# Google ships the NDK's host binaries for x86-64 alone, so `android` publishes for amd64. The jobs target API level
+# 28, so the other levels' libraries, the debugger, Python and the profilers go.
+FROM ${RUST_BASE} AS android
+ARG NDK=r29
+ARG NDK_SHA256=4abbbcdc842f3d4879206e9695d52709603e52dd68d3c1fff04b3b5e7a308ecf
+ARG ANDROID_API=28
+LABEL org.opencontainers.image.title="FatWheels Android" \
+      org.opencontainers.image.description="The rust image plus its Android targets and Android NDK ${NDK}"
+RUN rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+RUN apt-get update && apt-get install -y --no-install-recommends unzip && \
+    curl -fsSLo /tmp/ndk.zip "https://dl.google.com/android/repository/android-ndk-${NDK}-linux.zip" && \
+    echo "${NDK_SHA256}  /tmp/ndk.zip" | sha256sum -c - && \
+    unzip -q /tmp/ndk.zip -d /opt && mv "/opt/android-ndk-${NDK}" /opt/android-ndk && rm /tmp/ndk.zip && \
+    apt-get purge -y unzip && rm -rf /var/lib/apt/lists/* && \
+    prebuilt=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64 && \
+    rm -rf /opt/android-ndk/simpleperf /opt/android-ndk/shader-tools /opt/android-ndk/prebuilt "$prebuilt/python3" \
+        "$prebuilt"/bin/lldb* "$prebuilt"/lib/liblldb* "$prebuilt"/lib/lldb* "$prebuilt/bin/clangd" "$prebuilt/bin/clang-tidy" && \
+    for level in "$prebuilt"/sysroot/usr/lib/*/[0-9]*; do \
+        [ "${level##*/}" = "${ANDROID_API}" ] || rm -rf "$level" || exit 1; \
+    done
+# Cargo and the `cc` crate build for each Android target through the NDK's Clang at the API level the jobs target.
+ENV ANDROID_NDK_HOME=/opt/android-ndk ANDROID_NDK_ROOT=/opt/android-ndk \
+    CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang \
+    CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi${ANDROID_API}-clang \
+    CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android${ANDROID_API}-clang \
+    CC_aarch64_linux_android=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang \
+    CXX_aarch64_linux_android=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang++ \
+    CC_armv7_linux_androideabi=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi${ANDROID_API}-clang \
+    CXX_armv7_linux_androideabi=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi${ANDROID_API}-clang++ \
+    CC_x86_64_linux_android=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android${ANDROID_API}-clang \
+    CXX_x86_64_linux_android=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android${ANDROID_API}-clang++
+# Fails the build unless the NDK's Clang compiles and links a C++23 program, and Cargo links a crate through those
+# defaults, for each Android target; no emulator runs Android here.
+RUN prebuilt=/opt/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin && \
+    printf '%s\n' '#include <cstdio>' '#include <utility>' 'enum class ready_t { yes_k = 1 };' \
+        'int main() { std::printf("%d\n", std::to_underlying(ready_t::yes_k)); }' >/tmp/check.cpp && \
+    for target in aarch64-linux-android armv7a-linux-androideabi x86_64-linux-android; do \
+        "$prebuilt/${target}${ANDROID_API}-clang++" -std=c++23 /tmp/check.cpp -o /tmp/check || exit 1; \
+    done && \
+    cargo new -q --vcs none /tmp/check-rust && \
+    for target in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android; do \
+        cargo build -q --offline --manifest-path /tmp/check-rust/Cargo.toml --target "$target" || exit 1; \
+    done && rm -rf /tmp/check*
 
 # GenMC v0.20 supports LLVM 19 to 22, and its passes lack the `printPipeline` LLVM 23's pass manager requires, so the
 # model checker and its clients compile with Clang 22 until a GenMC release supports 23.
