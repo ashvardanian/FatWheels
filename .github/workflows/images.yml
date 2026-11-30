@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [cpu, verify, gpu]
+        target: [cpu, verify, gpu, manylinux]
         arch: [amd64, arm64]
     steps:
       - name: Checkout
@@ -59,7 +59,7 @@ jobs:
     runs-on: ubuntu-26.04
     strategy:
       matrix:
-        target: [cpu, verify, gpu]
+        target: [cpu, verify, gpu, manylinux]
     steps:
       - name: Log In to GHCR
         uses: docker/login-action@v4

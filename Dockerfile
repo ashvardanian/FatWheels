@@ -54,7 +54,7 @@ RUN curl -fsSLo /tmp/qemu.tar.xz "https://download.qemu.org/qemu-${QEMU_VERSION}
     tar -xJf /tmp/qemu.tar.xz -C /tmp && \
     cd "/tmp/qemu-${QEMU_VERSION}" && \
     ./configure --prefix=/opt/qemu --static --disable-system --disable-tools --disable-docs -Dstrip=true \
-        --target-list=aarch64-linux-user,x86_64-linux-user,riscv64-linux-user,loongarch64-linux-user,ppc64le-linux-user && \
+        --target-list=aarch64-linux-user,x86_64-linux-user,riscv64-linux-user,loongarch64-linux-user,ppc64le-linux-user,arm-linux-user,i386-linux-user,s390x-linux-user,ppc-linux-user,riscv32-linux-user && \
     make -j"${JOBS:-$(nproc)}" install
 
 # Ubuntu's `gcc-16` is a trunk snapshot, so the release builds from source once and the registry cache keeps it.
@@ -84,6 +84,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     if [ "$machine" = aarch64 ]; then sum=${CMAKE_SHA256_AARCH64}; else sum=${CMAKE_SHA256_X86_64}; fi && \
     echo "${sum}  /tmp/cmake.tar.gz" | sha256sum -c - && \
     mkdir -p /opt/cmake && tar -xzf /tmp/cmake.tar.gz --strip-components=1 -C /opt/cmake
+
+# No distribution packages an RV32 glibc, so riscv32 builds take the RISC-V toolchain release's sysroot and GCC runtime,
+# with its target `lib`, which the sysroot's libraries hard-link into.
+FROM ${UBUNTU} AS riscv32
+ARG RISCV32_RELEASE=2026.10.29
+ARG RISCV32_SHA256=aa0388192008d85aa75aa665fc81831ef51808749cfbd1c725e16776c1cc9f64
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils && \
+    curl -fsSLo /tmp/riscv32.tar.xz \
+        "https://github.com/riscv-collab/riscv-gnu-toolchain/releases/download/${RISCV32_RELEASE}/riscv32-glibc-ubuntu-24.04-gcc.tar.xz" && \
+    echo "${RISCV32_SHA256}  /tmp/riscv32.tar.xz" | sha256sum -c - && \
+    mkdir -p /opt/riscv32 && \
+    tar -xJf /tmp/riscv32.tar.xz -C /opt/riscv32 --strip-components=1 \
+        riscv/sysroot riscv/lib/gcc riscv/riscv32-unknown-linux-gnu/include riscv/riscv32-unknown-linux-gnu/lib && \
+    rm /tmp/riscv32.tar.xz
 
 # SDE emulates the x86 capabilities QEMU lacks, AVX-512 and AMX among them; Intel's licence allows redistributing it
 # unmodified with its notices, which stay in `/opt/sde/Licenses`.
@@ -122,22 +136,26 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         "clang++-${LLVM_FLOOR}" -std=c++23 -stdlib=libc++ -fuse-ld=lld -Wpedantic -Werror -x c++ - -o /tmp/floor && \
     /tmp/floor && rm /tmp/floor && \
     rm -rf /var/lib/apt/lists/*
-# Clang cross-compiles against these sysroots: GCC 15 is the first to scope LASX and POWER9 per function.
+# Clang cross-compiles against these sysroots: GCC 15 is the first to scope LASX and POWER9 per function. The
+# 32-bit and big-endian ones serve cross jobs that build with GCC 15 itself and run under QEMU.
 RUN native=$(uname -m | tr _ -) && \
     for triple in aarch64 x86-64 riscv64 loongarch64 powerpc64le; do \
         [ "$triple" = "$native" ] || packages="$packages g++-15-$triple-linux-gnu"; \
     done && \
+    packages="$packages g++-15-arm-linux-gnueabihf g++-15-i686-linux-gnu g++-15-s390x-linux-gnu g++-15-powerpc-linux-gnu" && \
     apt-get update && apt-get install -y --no-install-recommends $packages && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=qemu /opt/qemu/bin/ /usr/local/bin/
 RUN for emulator in /usr/local/bin/qemu-*; do ln -s "${emulator##*/}" "${emulator}-static"; done
 COPY --from=sde /opt/sde /opt/sde
+COPY --from=riscv32 /opt/riscv32 /opt/riscv32
 RUN if [ -x /opt/sde/sde64 ]; then ln -s /opt/sde/sde64 /usr/local/bin/sde64; else rm -r /opt/sde; fi
 # Last, so a GCC or CMake bump rebuilds only these layers; the loader takes GCC 16.2's newer libstdc++.
 COPY --from=cmake /opt/cmake /opt/cmake
 COPY --from=gcc /opt/gcc /opt/gcc
 RUN realpath "$(dirname "$(/opt/gcc/bin/g++-16.2 -print-file-name=libstdc++.so.6)")" >/etc/ld.so.conf.d/00-gcc.conf && ldconfig
-ENV PATH=/opt/cmake/bin:/opt/gcc/bin:${PATH}
+# Unversioned `clang`, `lld` and the LLVM tools are the current release; a job picks another compiler through CC and CXX.
+ENV PATH=/opt/cmake/bin:/opt/gcc/bin:/usr/lib/llvm-${LLVM}/bin:${PATH} CC=clang CXX=clang++
 
 # GenMC v0.20 supports LLVM 19 to 22, and its passes lack the `printPipeline` LLVM 23's pass manager requires, so the
 # model checker and its clients compile with Clang 22 until a GenMC release supports 23.
@@ -186,6 +204,23 @@ COPY --from=genmc /opt/genmc/bin/genmc /opt/genmc/bin/
 COPY --from=genmc /opt/genmc/include/genmc/runtime/ /opt/genmc/include/genmc/runtime/
 ENV GENMC=/opt/genmc/bin/genmc GENMC_CLANG=clang++-22
 
+# Python wheels build in PyPA's manylinux image, whose default GCC 14 is below the C++ floor. GCC 15 comes from the
+# same AppStream toolset family, and its linker script links the newer libstdc++ parts statically, so the wheels still
+# load on the base glibc and libstdc++, and neither they nor the toolset need its libraries on the loader path.
+FROM quay.io/pypa/manylinux_2_28_x86_64@sha256:138aa47510791068def4919c447e639cbcf5b40ccd70950015782bfda3f0503f AS manylinux-amd64
+FROM quay.io/pypa/manylinux_2_28_aarch64@sha256:e54f92a88be36c7a085264875afa7d21251f20dd9dccc9e2fbddaa554f45ba82 AS manylinux-arm64
+FROM manylinux-${TARGETARCH} AS manylinux
+LABEL org.opencontainers.image.source=https://github.com/ashvardanian/FatWheels \
+      org.opencontainers.image.title="FatWheels Manylinux" \
+      org.opencontainers.image.description="PyPA manylinux_2_28 with GCC 15 to build C++23 wheels" \
+      org.opencontainers.image.version=""
+RUN dnf install -y gcc-toolset-15-gcc-c++ && dnf clean all && rm -rf /var/cache/dnf
+ENV PATH=/opt/rh/gcc-toolset-15/root/usr/bin:${PATH} LD_LIBRARY_PATH=
+# Fails the build unless a C++23 program from GCC 15 links and runs on the base runtime alone.
+RUN printf '%s\n' '#include <format>' '#include <utility>' 'enum class ready_t { yes_k = 1 };' \
+        'int main() { return std::format("{}", std::to_underlying(ready_t::yes_k)) != "1"; }' | \
+        g++ -std=c++23 -O2 -Wall -Werror -x c++ - -o /tmp/floor && /tmp/floor && rm /tmp/floor
+
 # AMD's image carries every precompiled ROCm math and ML library, about 30 GB of them. HIP compilation
 # needs only ROCm's Clang, without its Fortran and MLIR parts, the HIP runtime and the headers: about 1 GB.
 FROM ${ROCM} AS rocm-amd64
@@ -206,7 +241,7 @@ FROM rocm-${TARGETARCH} AS rocm
 
 # ROCm's Clang compiles AMD code objects. NVCC 13.5 supports Clang hosts up to 22, and with 23, even under
 # `-allow-unsupported-compiler`, its front end rejects libstdc++ 15's `<atomic>`, so every unit using it fails.
-FROM ${UBUNTU} AS gpu
+FROM ${UBUNTU} AS gpu-base
 ARG CUDA=13.5
 ARG LLVM
 LABEL org.opencontainers.image.source=https://github.com/ashvardanian/FatWheels \
@@ -235,12 +270,24 @@ RUN if [ -d /opt/rocm/core/lib ]; then \
         echo /opt/rocm/core/lib >/etc/ld.so.conf.d/rocm.conf && ldconfig; \
     else rm -r /opt/rocm; fi
 COPY --from=cmake /opt/cmake /opt/cmake
-ENV PATH=/opt/cmake/bin:/usr/local/cuda-${CUDA}/bin:${PATH} CUDAHOSTCXX=clang++-22
-# Fails the build unless CMake's `CUDA_STANDARD 23` reaches NVCC as C++23.
+# NVCC's host compiler hosts every unit, so CMake needs no compiler flags.
+ENV PATH=/opt/cmake/bin:/usr/local/cuda-${CUDA}/bin:/usr/lib/llvm-${LLVM}/bin:${PATH} \
+    CC=clang-22 CXX=clang++-22 CUDAHOSTCXX=clang++-22
+# Fails the build unless C, C++ and CUDA configure from those defaults and `CUDA_STANDARD 23` reaches NVCC as C++23.
 RUN check=$(mktemp -d) && \
-    printf '%s\n' 'cmake_minimum_required(VERSION 3.28)' 'project(cuda_standard LANGUAGES CUDA)' \
-        'add_library(cuda_standard OBJECT check.cu)' \
-        'set_target_properties(cuda_standard PROPERTIES CUDA_STANDARD 23 CUDA_STANDARD_REQUIRED ON)' >"$check/CMakeLists.txt" && \
+    printf '%s\n' 'cmake_minimum_required(VERSION 3.28)' 'project(cuda_standard LANGUAGES C CXX CUDA)' \
+        'add_library(cuda_standard OBJECT check.cu host.cpp)' \
+        'set_target_properties(cuda_standard PROPERTIES CUDA_STANDARD 23 CUDA_STANDARD_REQUIRED ON CXX_STANDARD 23)' \
+        >"$check/CMakeLists.txt" && \
     printf '%s\n' 'static_assert(__cplusplus > 202002L);' '__global__ void check() {}' >"$check/check.cu" && \
+    printf '%s\n' 'static_assert(__cplusplus > 202002L);' 'int host() { return 0; }' >"$check/host.cpp" && \
     cmake -S "$check" -B "$check/build" -G Ninja -D CMAKE_CUDA_ARCHITECTURES=80 >/dev/null && \
     cmake --build "$check/build" && rm -rf "$check"
+
+FROM gpu-base AS gpu-arm64
+
+# ROCm's Clang compiles HIP, and CMake finds ROCm's packages, only where ROCm ships.
+FROM gpu-base AS gpu-amd64
+ENV HIPCXX=/opt/rocm/llvm/bin/clang++ CMAKE_PREFIX_PATH=/opt/rocm
+
+FROM gpu-${TARGETARCH} AS gpu
