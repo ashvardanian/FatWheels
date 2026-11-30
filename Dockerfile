@@ -38,12 +38,22 @@ echo "deb [signed-by=$keyring] http://apt.llvm.org/$VERSION_CODENAME/ llvm-toolc
 apt-get update
 apt-get install -y --no-install-recommends "$@"
 EOF
-# Keeps out what no build or check runs: GCC's LTO dumpers, LLVM's benchmark generator, and cuBLAS's 1 GB of static
-# archives, which NVCC never links unless asked.
+# Keeps out what no build or check runs: GCC's LTO dumpers, LLVM's benchmark generator, every CUDA static archive but
+# the runtime's, and the CUDA libraries no project links. Headers always stay whole, as Clang's CUDA prelude includes
+# SDK headers no project calls.
 COPY <<'EOF' /dpkg-excludes
 path-exclude=/usr/bin/*lto-dump-*
 path-exclude=/usr/lib/llvm-*/bin/llvm-exegesis
-path-exclude=/usr/local/cuda-*/targets/*/lib/libcublas*_static.a
+path-exclude=/usr/local/cuda-*/targets/*/lib/*_static.a
+path-include=/usr/local/cuda-*/targets/*/lib/libcudart_static.a
+path-exclude=/usr/local/cuda-*/targets/*/lib/libcufft*
+path-exclude=/usr/local/cuda-*/targets/*/lib/libcurand*
+path-exclude=/usr/local/cuda-*/targets/*/lib/libcusolver*
+path-exclude=/usr/local/cuda-*/targets/*/lib/libcusparse*
+path-exclude=/usr/local/cuda-*/targets/*/lib/libnvrtc*
+path-exclude=/usr/local/cuda-*/targets/*/lib/libnpp*
+path-include=/usr/local/cuda-*/targets/*/lib/libnppc.so*
+path-include=/usr/local/cuda-*/targets/*/lib/libnppig.so*
 EOF
 
 FROM ${UBUNTU} AS qemu
@@ -193,6 +203,27 @@ RUN printf '%s\n' '#include <format>' '#include <thread>' '#include <utility>' '
         'int main() { std::thread([] {}).join(); return std::format("{}", std::to_underlying(ready_t::yes_k)) != "1"; }' | \
         clang++ --target=x86_64-unknown-freebsd15 --sysroot=/opt/freebsd -fuse-ld=lld -std=c++23 -pthread -x c++ - \
             -o /tmp/freebsd && rm /tmp/freebsd
+# Fails the build unless every compiler builds a C and a C++ shared library, natively and against every sysroot, so a
+# trim can never drop a header or runtime one of them reaches for.
+RUN check=$(mktemp -d) && \
+    printf '%s\n' '#include <math.h>' '#include <stdatomic.h>' '#include <stdio.h>' \
+        'int check(double x) { atomic_int n = 1; return snprintf(0, 0, "%f", sqrt(x)) + atomic_load(&n); }' \
+        >"$check/check.c" && \
+    printf '%s\n' '#include <atomic>' '#include <format>' '#include <thread>' \
+        'int check() { std::atomic<int> n {0}; std::thread([&] { ++n; }).join(); return std::format("{}", n.load()).size(); }' \
+        >"$check/check.cpp" && \
+    for compiler in clang "clang-${LLVM_FLOOR}" gcc-15 gcc-16.2; do \
+        "$compiler" -std=c17 -shared -fPIC "$check/check.c" -o "$check/lib.so" || exit 1; \
+    done && \
+    for compiler in clang++ "clang++-${LLVM_FLOOR}" g++-15 g++-16.2 /usr/bin/*-linux-gnu*-g++-1[56]; do \
+        "$compiler" -std=c++23 -shared -fPIC "$check/check.cpp" -o "$check/lib.so" || exit 1; \
+    done && \
+    "clang++-${LLVM_FLOOR}" -std=c++23 -stdlib=libc++ -shared -fPIC "$check/check.cpp" -o "$check/lib.so" && \
+    clang --target=riscv32-unknown-linux-gnu --sysroot=/opt/riscv32/sysroot --gcc-toolchain=/opt/riscv32 -fuse-ld=lld \
+        -std=c17 -shared -fPIC "$check/check.c" -o "$check/lib.so" && \
+    clang++ --target=x86_64-unknown-freebsd15 --sysroot=/opt/freebsd -fuse-ld=lld -std=c++23 -shared -fPIC \
+        "$check/check.cpp" -o "$check/lib.so" && \
+    rm -rf "$check"
 
 # Language and platform SDKs layer over `cpu`. Published builds pass the `cpu` image just pushed as `CPU_BASE`, and the
 # `rust` one as `RUST_BASE`, so their C layer is that image's, byte for byte.
@@ -451,7 +482,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     install-llvm 22 clang-22 && install-llvm "${LLVM}" && \
     suffix=$(echo "${CUDA}" | tr . -) && \
     apt-get install -y --no-install-recommends "libomp-${LLVM}-dev" \
-        "cuda-minimal-build-${suffix}" "cuda-driver-dev-${suffix}" "cuda-nvdisasm-${suffix}" "libcublas-dev-${suffix}" && \
+        "cuda-minimal-build-${suffix}" "cuda-driver-dev-${suffix}" "cuda-nvdisasm-${suffix}" \
+        "cuda-libraries-dev-${suffix}" "cuda-nvml-dev-${suffix}" && \
     rm -rf /var/lib/apt/lists/*
 # AMD's own layout: the versioned tree behind `core`, and the paths CMake and Clang look for linked to it.
 COPY --from=rocm /rocm /opt/rocm/core
@@ -474,11 +506,28 @@ RUN check=$(mktemp -d) && \
     printf '%s\n' 'static_assert(__cplusplus > 202002L);' 'int host() { return 0; }' >"$check/host.cpp" && \
     cmake -S "$check" -B "$check/build" -G Ninja -D CMAKE_CUDA_ARCHITECTURES=80 >/dev/null && \
     cmake --build "$check/build" && rm -rf "$check"
+# Fails the build unless NVCC and Clang's CUDA mode each build a kernel into a shared library, so a trim can never
+# drop a header Clang's CUDA prelude includes.
+RUN check=$(mktemp -d) && \
+    printf '%s\n' '#include <cuda_runtime.h>' '__global__ void twice(float *x) { x[threadIdx.x] *= 2; }' \
+        'extern "C" int launch(float *x) { twice<<<1, 32>>>(x); return cudaGetLastError(); }' >"$check/check.cu" && \
+    nvcc -ccbin clang++-22 -std=c++23 -arch=sm_80 -shared -Xcompiler -fPIC "$check/check.cu" -o "$check/libnvcc.so" && \
+    clang++ -x cuda --cuda-path="/usr/local/cuda-${CUDA}" --cuda-gpu-arch=sm_80 -std=c++23 -fPIC -c "$check/check.cu" \
+        -o "$check/check.o" && \
+    clang++ -shared "$check/check.o" -L"/usr/local/cuda-${CUDA}/lib64" -lcudart -o "$check/libclang.so" && \
+    rm -rf "$check"
 
 FROM gpu-base AS gpu-arm64
 
 # ROCm's Clang compiles HIP, and CMake finds ROCm's packages, only where ROCm ships.
 FROM gpu-base AS gpu-amd64
 ENV HIPCXX=/opt/rocm/llvm/bin/clang++ CMAKE_PREFIX_PATH=/opt/rocm
+# Fails the build unless ROCm's Clang builds a HIP kernel into a shared library.
+RUN check=$(mktemp -d) && \
+    printf '%s\n' '#include <hip/hip_runtime.h>' '__global__ void twice(float *x) { x[threadIdx.x] *= 2; }' \
+        'extern "C" int launch(float *x) { twice<<<1, 32>>>(x); return hipGetLastError(); }' >"$check/check.hip" && \
+    "$HIPCXX" -x hip --offload-arch=gfx942 --rocm-path=/opt/rocm -std=c++23 -shared -fPIC "$check/check.hip" \
+        -L/opt/rocm/lib -lamdhip64 -o "$check/libhip.so" && \
+    rm -rf "$check"
 
 FROM gpu-${TARGETARCH} AS gpu

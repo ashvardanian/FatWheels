@@ -130,6 +130,8 @@ python3 -m pytest test/conventions.py --run-devices # on the host, where the GPU
 The `cpu` checks build x86 natively, run Skylake and Sapphire Rapids under SDE, and run AArch64 under QEMU with SVE and SME on and off.
 Intel's licence allows redistributing SDE unmodified, and its notices ship in `/opt/sde/Licenses`.
 AMD publishes ROCm for x86-64 alone, so the Arm `gpu` image carries CUDA only, and Google publishes the NDK's host tools for x86-64 alone, so `android` is amd64 only.
+Every SDK's headers ship whole, as Clang's CUDA prelude includes SDK headers no project calls, and trims drop only the libraries and binaries no project links.
+Each image's build ends by building a small shared library with every compiler it ships, natively, against each sysroot and for each GPU vendor, so a missing header fails the image's build, never a job.
 NVCC's front end rejects libstdc++ 15's `<atomic>` under a Clang 23 host, so `gpu` sets `CUDAHOSTCXX=clang++-22`, and GenMC v0.20 in `verify` does not compile against LLVM 23.
 Each image names its compilers, so a CMake build inside needs no compiler flags: `cpu` sets `CC=clang` and `CXX=clang++` with Clang 23's tools first on `PATH`, `gpu` sets Clang 22 for C, C++ and NVCC's host and, on amd64, ROCm's Clang for HIP, and `manylinux` puts GCC 15 first.
 A job wanting another compiler sets `CC` and `CXX`.
