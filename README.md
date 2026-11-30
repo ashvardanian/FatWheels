@@ -70,12 +70,12 @@ if fatwheels.cuda:
 
 Four images, built from the `Dockerfile` here, carry every tool the checks need and serve other projects' CI as they are:
 
-| Tag         | Platforms    | Contents                                                                                                                             |
-| :---------- | :----------- | :----------------------------------------------------------------------------------------------------------------------------------- |
-| `cpu`       | amd64, arm64 | Ubuntu 26.04, Clang 23, Clang 21 with libc++ 21, GCC 16.2 and 15, CMake 4.4.5, Ninja, static QEMU, GCC 15 cross compilers, Intel SDE |
-| `verify`    | amd64, arm64 | Ubuntu 26.04, GenMC v0.20, Spin 6.5.3, Clang 22 for GenMC and its clients                                                            |
-| `gpu`       | amd64, arm64 | CUDA 13.5, Clang 23, Clang 22 to host NVCC, CMake 4.4.5, and on amd64 ROCm 10.0                                                      |
-| `manylinux` | amd64, arm64 | PyPA manylinux_2_28 with GCC 15 from gcc-toolset-15                                                                                  |
+| Tag         | Platforms    | Contents                                                                                                                                                 |
+| :---------- | :----------- | :------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cpu`       | amd64, arm64 | Ubuntu 26.04, Clang 23, Clang 21 with libc++ 21, GCC 16.2 and 15, CMake 4.4.5, Ninja, static QEMU, GCC 15 and GCC 16 snapshot cross compilers, Intel SDE |
+| `verify`    | amd64, arm64 | Ubuntu 26.04, GenMC v0.20, Spin 6.5.3, Clang 22 for GenMC and its clients                                                                                |
+| `gpu`       | amd64, arm64 | CUDA 13.5, Clang 23, Clang 22 to host NVCC, CMake 4.4.5, and on amd64 ROCm 10.0                                                                          |
+| `manylinux` | amd64, arm64 | PyPA manylinux_2_28 with GCC 15 from gcc-toolset-15                                                                                                      |
 
 Each image has one command:
 

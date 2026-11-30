@@ -137,16 +137,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     /tmp/floor && rm /tmp/floor && \
     rm -rf /var/lib/apt/lists/*
 # Clang cross-compiles against these sysroots: GCC 15 is the first to scope LASX and POWER9 per function. The
-# 32-bit and big-endian ones serve cross jobs that build with GCC 15 itself and run under QEMU.
+# 32-bit and big-endian ones serve cross jobs that build with GCC 15 itself and run under QEMU, as GCC 16's serve
+# those that build with Ubuntu's GCC 16 snapshot.
 RUN native=$(uname -m | tr _ -) && \
     for triple in aarch64 x86-64 riscv64 loongarch64 powerpc64le; do \
         [ "$triple" = "$native" ] || packages="$packages g++-15-$triple-linux-gnu"; \
     done && \
     packages="$packages g++-15-arm-linux-gnueabihf g++-15-i686-linux-gnu g++-15-s390x-linux-gnu g++-15-powerpc-linux-gnu" && \
+    packages="$packages g++-16-loongarch64-linux-gnu g++-16-powerpc64le-linux-gnu g++-16-arm-linux-gnueabihf" && \
     apt-get update && apt-get install -y --no-install-recommends $packages && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=qemu /opt/qemu/bin/ /usr/local/bin/
-RUN for emulator in /usr/local/bin/qemu-*; do ln -s "${emulator##*/}" "${emulator}-static"; done
+RUN for emulator in /usr/local/bin/qemu-*; do ln -s "${emulator##*/}" "${emulator}-static"; done && \
+    for pair in loongarch64-linux-gnu:loongarch64 powerpc64le-linux-gnu:ppc64le arm-linux-gnueabihf:arm; do \
+        triple=${pair%:*} && \
+        printf '%s\n' '#include <format>' 'int main() { return std::format("{}", 23) != "23"; }' | \
+            "$triple-g++-16" -std=c++23 -x c++ - -o /tmp/cross && \
+        "qemu-${pair#*:}" -L "/usr/$triple" /tmp/cross || exit 1; \
+    done && rm /tmp/cross
 COPY --from=sde /opt/sde /opt/sde
 COPY --from=riscv32 /opt/riscv32 /opt/riscv32
 RUN if [ -x /opt/sde/sde64 ]; then ln -s /opt/sde/sde64 /usr/local/bin/sde64; else rm -r /opt/sde; fi
