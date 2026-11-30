@@ -16,6 +16,31 @@ It is small enough to read in an afternoon, so the build design is what you read
 There is one operation, `matmul`, written once per capability with its hardware's own matrix instruction.
 [`example/`](https://github.com/ashvardanian/FatWheels/blob/main/example/README.md) shows how a higher-level project reuses its probe verdicts, kernels and GPU building blocks, and nothing else.
 
+## Scope
+
+FatWheels images carry toolchains only: whatever turns source into running code on some target.
+Everything else a project links, loads or reads installs in that project's CI or vendors in its build, never in an image.
+
+| Term                          | Means                                                                                                                                                                                            | Never                                                                                                            |
+| :---------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------- |
+| Toolchain                     | Compilers, standard libraries, linkers, assemblers, cross compilers and their sysroots, emulators (QEMU, SDE), GPU SDKs (CUDA, ROCm), build drivers (CMake, Ninja), model checkers (GenMC, Spin) | A project's own library dependency                                                                               |
+| Image                         | A FatWheels container (`cpu`, `gpu`, `verify`, `manylinux`), carrying toolchains only, naming its default compilers, and referenced by digest                                                    | Project dependencies, datasets or secrets                                                                        |
+| Project dependency            | Anything a project's code links, loads or reads beyond its toolchain: codecs, RDMA and `io_uring` libraries, jemalloc, language packages, test data                                              | Installed into an image                                                                                          |
+| Floor                         | The oldest toolchain a project still supports: GCC 15, Clang 21 with either standard library, NVCC 13.5, MSVC 19.52                                                                              |                                                                                                                  |
+| Row                           | One CI job instance: one compiler, standard library, target and build type                                                                                                                       |                                                                                                                  |
+| Native, cross or emulated row | Runs on its target, compiles for another target, or compiles for another target and runs under QEMU or SDE                                                                                       |                                                                                                                  |
+| Compiler choice               | Made once per row: the image default, or `CC` and `CXX`                                                                                                                                          | Repeated as `-D CMAKE_*_COMPILER`, or installed with `apt`                                                       |
+| Workaround                    | Any CI line that patches around a missing image piece: installing a toolchain with `apt`, or editing `PATH`, `GITHUB_PATH` or `LD_LIBRARY_PATH` to reach one                                     | Committed, even for a while: the missing toolchain piece is proposed here instead, for the maintainer's approval |
+
+| Item                                                                                                          | FatWheels image                                                     | Project CI                                      |
+| :------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------ | :---------------------------------------------- |
+| Compilers, standard libraries, linkers, cross toolchains, sysroots, emulators, CUDA and ROCm, CMake and Ninja | Yes, pinned by `ARG`                                                | Never installed; chosen once per row            |
+| Codecs, RDMA, `io_uring`, jemalloc and any other project library                                              | Never                                                               | Installed or vendored by that project           |
+| Python, Rust, JavaScript and other language packages                                                          | Never                                                               | The project's lockfile, or `uv`, `cargo`, `npm` |
+| Which image and digest a row uses                                                                             |                                                                     | Pinned by digest, bumped in one commit per repo |
+| Toolchain floors                                                                                              | Every Linux floor compiler is present; MSVC runs on Windows runners | Floor rows name theirs through `CC` and `CXX`   |
+| Pushing `main`                                                                                                | Rebuilds every image when `Dockerfile` or `images.yml` changes      | Only with the maintainer's approval             |
+
 ## Two Flags
 
 Every capability carries two flags, and every capability header reads them in the same order: the architecture, the capability's `ARCH` flag around its building blocks, then its `TARGET` around its kernels.
