@@ -396,7 +396,16 @@ LABEL org.opencontainers.image.source=https://github.com/ashvardanian/FatWheels 
       org.opencontainers.image.title="FatWheels Manylinux" \
       org.opencontainers.image.description="PyPA manylinux_2_28 with GCC 15 to build C++23 wheels" \
       org.opencontainers.image.version=""
-RUN dnf install -y gcc-toolset-15-gcc-c++ && dnf clean all && rm -rf /var/cache/dnf
+ARG NINJA_VERSION=1.13.2
+ARG NINJA_SHA256_AARCH64=fd2cacc8050a7f12a16a2e48f9e06fca5c14fc4c2bee2babb67b58be17a607fc
+ARG NINJA_SHA256_X86_64=5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6
+# AlmaLinux 8 packages Ninja 1.8 from 2017, so Ninja comes from its release.
+RUN dnf install -y gcc-toolset-15-gcc-c++ unzip && dnf clean all && rm -rf /var/cache/dnf && \
+    arch=$(uname -m) && suffix=$([ "$arch" = aarch64 ] && echo -aarch64 || true) && \
+    sha=$([ "$arch" = aarch64 ] && echo "$NINJA_SHA256_AARCH64" || echo "$NINJA_SHA256_X86_64") && \
+    curl -fsSLo /tmp/ninja.zip "https://github.com/ninja-build/ninja/releases/download/v${NINJA_VERSION}/ninja-linux${suffix}.zip" && \
+    echo "$sha  /tmp/ninja.zip" | sha256sum -c - && unzip -q /tmp/ninja.zip -d /usr/local/bin && rm /tmp/ninja.zip && \
+    ninja --version
 ENV PATH=/opt/rh/gcc-toolset-15/root/usr/bin:${PATH} LD_LIBRARY_PATH=
 # Fails the build unless a C++23 program from GCC 15 links and runs on the base runtime alone.
 RUN printf '%s\n' '#include <format>' '#include <utility>' 'enum class ready_t { yes_k = 1 };' \
