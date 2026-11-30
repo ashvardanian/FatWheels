@@ -3,8 +3,8 @@
 # Toolchain images for building and validating code that ships multi-versioned CPU kernels and
 # NVIDIA and AMD GPU code in one package. FatWheels' CI runs in them, and so can any other project's.
 #
-# - `cpu`: Clang 23, GCC 16.2 and 15, CMake 4.4.5, static QEMU user-mode, GCC 15 sysroots and, on x86-64, Intel SDE,
-#   to cross-compile every CPU capability and run it under emulation.
+# - `cpu`: Clang 23, Clang 21 with libc++ 21, GCC 16.2 and 15, CMake 4.4.5, static QEMU user-mode, GCC 15 sysroots
+#   and, on x86-64, Intel SDE, to cross-compile every CPU capability and run it under emulation.
 # - `verify`: GenMC, Spin and the Clang 22 that GenMC compiles its clients with, to model-check concurrent code.
 # - `gpu`: CUDA 13.5, plus ROCm 10.0 on x86-64, and CMake 4.4.5, to compile NVIDIA and AMD device code side by side.
 #
@@ -103,19 +103,24 @@ FROM sde-${TARGETARCH} AS sde
 
 FROM ${UBUNTU} AS cpu
 ARG LLVM
+ARG LLVM_FLOOR=21
 # Every stage inherits Ubuntu's own title, description and version labels unless it sets its own.
 LABEL org.opencontainers.image.source=https://github.com/ashvardanian/FatWheels \
       org.opencontainers.image.title="FatWheels CPU" \
-      org.opencontainers.image.description="Clang 23, GCC 16.2 and 15, CMake 4.4.5, QEMU, SDE and cross sysroots to build and emulate CPU capabilities" \
+      org.opencontainers.image.description="Clang 23, Clang 21 with libc++ 21, GCC 16.2 and 15, CMake 4.4.5, QEMU, SDE and cross sysroots to build and emulate CPU capabilities" \
       org.opencontainers.image.version=""
 ENV DEBIAN_FRONTEND=noninteractive
 COPY --from=scripts /install-llvm /usr/local/bin/install-llvm
 COPY --from=scripts /dpkg-excludes /etc/dpkg/dpkg.cfg.d/fatwheels
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl gnupg git ninja-build make python3 python3-pytest xz-utils binutils \
-        gcc-15 g++-15 && \
+        gcc-15 g++-15 "clang-${LLVM_FLOOR}" "lld-${LLVM_FLOOR}" "libc++-${LLVM_FLOOR}-dev" "libc++abi-${LLVM_FLOOR}-dev" && \
     install-llvm "${LLVM}" && \
     apt-get install -y --no-install-recommends "libomp-${LLVM}-dev" && \
+    printf '%s\n' '#include <atomic>' '#include <utility>' 'enum class ready_t { yes_k = 1 };' \
+        'int main() { int x = 0; std::atomic_ref<int>(x).fetch_add(std::to_underlying(ready_t::yes_k)); return x != 1; }' | \
+        "clang++-${LLVM_FLOOR}" -std=c++23 -stdlib=libc++ -fuse-ld=lld -Wpedantic -Werror -x c++ - -o /tmp/floor && \
+    /tmp/floor && rm /tmp/floor && \
     rm -rf /var/lib/apt/lists/*
 # Clang cross-compiles against these sysroots: GCC 15 is the first to scope LASX and POWER9 per function.
 RUN native=$(uname -m | tr _ -) && \
