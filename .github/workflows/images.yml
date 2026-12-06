@@ -18,58 +18,59 @@ env:
   IMAGE: ghcr.io/ashvardanian/fatwheels
 
 jobs:
-  # The backend images build first, then `rust` over the `cpu` image they pushed, then `wasm` and `android` over that
-  # `rust`, so every SDK image's C layer is the published `cpu` byte for byte.
-  backend:
+  # `core-cpu` builds first, then every image over the `core-cpu` it pushed, then `sdk-wasm` and `sdk-android` over the
+  # `sdk-rust` pushed after it, so every image's C layer is the published `core-cpu` byte for byte.
+  root:
     name: Build ${{ matrix.target }} Image for ${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
-        target: [cpu, verify, gpu, manylinux]
+        target: [core-cpu]
         arch: [amd64, arm64]
     uses: ./.github/workflows/build-image.yml
     with:
       target: ${{ matrix.target }}
       arch: ${{ matrix.arch }}
 
-  rust:
-    name: Build rust Image for ${{ matrix.arch }}
-    needs: backend
+  core:
+    name: Build ${{ matrix.target }} Image for ${{ matrix.arch }}
+    needs: root
     strategy:
       fail-fast: false
       matrix:
+        target: [core-gpu, core-verify, sdk-python, sdk-rust]
         arch: [amd64, arm64]
     uses: ./.github/workflows/build-image.yml
     with:
-      target: rust
+      target: ${{ matrix.target }}
       arch: ${{ matrix.arch }}
-      base: CPU_BASE=cpu
+      base: CORE_BASE=core-cpu
 
   sdk:
     name: Build ${{ matrix.target }} Image for ${{ matrix.arch }}
-    needs: rust
+    needs: core
     strategy:
       fail-fast: false
       matrix:
-        target: [wasm, android]
+        target: [sdk-wasm, sdk-android]
         arch: [amd64, arm64]
         # The NDK's host tools are x86-64 only.
         exclude:
-          - target: android
+          - target: sdk-android
             arch: arm64
     uses: ./.github/workflows/build-image.yml
     with:
       target: ${{ matrix.target }}
       arch: ${{ matrix.arch }}
-      base: RUST_BASE=rust
+      base: SDK_RUST_BASE=sdk-rust
 
   publish:
     name: Publish ${{ matrix.target }} Manifest
-    needs: [backend, rust, sdk]
+    needs: [root, core, sdk]
     runs-on: ubuntu-26.04
     strategy:
       matrix:
-        target: [cpu, verify, gpu, manylinux, rust, wasm, android]
+        target: [core-cpu, core-gpu, core-verify, sdk-python, sdk-rust, sdk-wasm, sdk-android]
     steps:
       - name: Log In to GHCR
         uses: docker/login-action@v4
@@ -80,6 +81,6 @@ jobs:
       - name: Join the Architectures Each Image Was Built For
         run: |
           tag=$IMAGE:${{ matrix.target }}-${GITHUB_SHA::7}
-          sources="$tag-amd64"; [ "${{ matrix.target }}" = android ] || sources="$sources $tag-arm64"
+          sources="$tag-amd64"; [ "${{ matrix.target }}" = sdk-android ] || sources="$sources $tag-arm64"
           docker buildx imagetools create --tag $tag --tag $IMAGE:${{ matrix.target }} $sources
           docker buildx imagetools inspect $tag --format '{{json .Manifest.Digest}}' >>"$GITHUB_STEP_SUMMARY"

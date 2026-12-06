@@ -27,7 +27,7 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-      # The ROCm base the amd64 `gpu` stage slices from is 8 GB compressed and about 30 GB unpacked.
+      # The ROCm base the amd64 `core-gpu` stage slices from is 8 GB compressed and about 30 GB unpacked.
       - name: Free Disk Space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/share/swift /usr/local/lib/android /usr/local/.ghcup /opt/ghc /opt/hostedtoolcache

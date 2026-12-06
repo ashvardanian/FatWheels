@@ -20,24 +20,24 @@ There is one operation, `matmul`, written once per capability with its hardware'
 
 FatWheels images carry toolchains only: whatever turns source into running code on some target.
 Everything else a project links, loads or reads installs in that project's CI or vendors in its build, never in an image.
-Backend images, `cpu`, `gpu`, `verify` and `manylinux`, carry the C layer and below: C, C++, CUDA and HIP compilers, their libraries, linkers, sysroots and emulators.
-SDK images, `rust`, `wasm` and `android`, layer one language or platform toolchain over `cpu`, so their C layer is the backend image's.
+Core images, `core-cpu`, `core-gpu` and `core-verify`, carry the C layer and below: C, C++, CUDA and HIP compilers, their libraries, linkers, sysroots and emulators.
+SDK images, `sdk-python`, `sdk-rust`, `sdk-wasm` and `sdk-android`, layer one language or platform toolchain over `core-cpu`, so their C layer is the core image's.
 
 A job uses one image, and a job needing an SDK moves to that SDK's image rather than installing it:
 
-- compiling C, C++ or assembly, or running it under QEMU or SDE, uses `cpu`;
-- compiling CUDA or HIP uses `gpu`;
-- model-checking with GenMC or Spin uses `verify`;
-- building Python wheels uses `manylinux`;
-- running `cargo` uses `rust`;
-- running Emscripten, the WASI SDK, Wasmtime or Wasmer uses `wasm`, which carries Rust too;
-- running the Android NDK uses `android`, which carries Rust too;
+- compiling C, C++ or assembly, or running it under QEMU or SDE, uses `core-cpu`;
+- compiling CUDA or HIP uses `core-gpu`;
+- model-checking with GenMC or Spin uses `core-verify`;
+- building Python wheels uses `sdk-python`;
+- running `cargo` uses `sdk-rust`;
+- running Emscripten, the WASI SDK, Wasmtime or Wasmer uses `sdk-wasm`, which carries Rust too;
+- running the Android NDK uses `sdk-android`, which carries Rust too;
 - running on a platform no image covers, such as Alpine, Swift, macOS or Windows, uses that platform's own image or runner, a platform container.
 
 | Term                          | Means                                                                                                                                                                                                                                                        | Never                                                                                                            |
 | :---------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------- |
 | Toolchain                     | Compilers, standard libraries, linkers, assemblers, cross compilers and their sysroots, emulators (QEMU, SDE), GPU SDKs (CUDA, ROCm), build drivers (CMake, Ninja), model checkers (GenMC, Spin)                                                             | A project's own library dependency                                                                               |
-| Image                         | A FatWheels container (`cpu`, `gpu`, `verify`, `manylinux`, `rust`, `wasm`, `android`), carrying toolchains only, naming its default compilers, and referenced by digest                                                                                     | Project dependencies, datasets or secrets                                                                        |
+| Image                         | A FatWheels container (`core-cpu`, `core-gpu`, `core-verify`, `sdk-python`, `sdk-rust`, `sdk-wasm`, `sdk-android`), carrying toolchains only, naming its default compilers, and referenced by digest                                                                                     | Project dependencies, datasets or secrets                                                                        |
 | Project dependency            | Anything a project's code links, loads or reads beyond its toolchain: codecs, RDMA and `io_uring` libraries, jemalloc, language packages, test data                                                                                                          | Installed into an image                                                                                          |
 | Floor                         | The oldest toolchain a project still supports: GCC 15, Clang 22 with libstdc++ 15 or libc++ 22, NVCC 13.5, MSVC 19.52, CMake 4.3                                                                                                                             |                                                                                                                  |
 | Row                           | One CI job instance: one compiler, standard library, target and build type                                                                                                                                                                                   |                                                                                                                  |
@@ -109,40 +109,44 @@ if fatwheels.cuda:
 
 Seven images, built from the `Dockerfile` here, carry every tool the checks need and serve other projects' CI as they are:
 
-| Tag         | Platforms    | Contents                                                                                                                                                                                                      |
-| :---------- | :----------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `cpu`       | amd64, arm64 | Ubuntu 26.04, Clang 23, Clang 22 with libc++ 22, GCC 16.2 and 15, CMake 4.4.5, Ninja, pkg-config, static QEMU, GCC 15 and GCC 16 snapshot cross compilers, Clang's Blocks runtime, x86 system QEMU, Intel SDE |
-| `verify`    | amd64, arm64 | Ubuntu 26.04, GenMC v0.20, Spin 6.5.3, Clang 22 for GenMC and its clients                                                                                                                                     |
-| `gpu`       | amd64, arm64 | CUDA 13.5, Clang 23, Clang 22 to host NVCC, CMake 4.4.5, and on amd64 ROCm 10.0                                                                                                                               |
-| `manylinux` | amd64, arm64 | PyPA manylinux_2_28 with GCC 15 from gcc-toolset-15, Ninja 1.13.2                                                                                                                                             |
-| `rust`      | amd64, arm64 | `cpu` plus Rust 1.100.1 with clippy, rustfmt, and its Armv7 and i686 targets                                                                                                                                  |
-| `wasm`      | amd64, arm64 | `rust` plus its Wasm targets, Emscripten 6.0.9, WASI SDK 34, Wasmtime 50.0.1 and 36.0.20, Wasmer 7.5.0                                                                                                        |
-| `android`   | amd64        | `rust` plus its Android targets and Android NDK r29 for API level 28                                                                                                                                          |
+| Tag           | Platforms    | Contents                                                                                                                                                                                                      |
+| :------------ | :----------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `core-cpu`    | amd64, arm64 | Ubuntu 26.04, Clang 23.1.8 with clang-format, Clang 22 with libc++ 22, GCC 16.2 and 15, CMake 4.4.5, cmake-format, Ninja, pkg-config, static QEMU, GCC 15 and GCC 16 snapshot cross compilers, Clang's Blocks runtime, x86 system QEMU, Intel SDE, glibc 2.28 sysroots with a portable Clang per architecture |
+| `core-gpu`    | amd64, arm64 | `core-cpu` plus CUDA 13.5 hosted by Clang 22, and on amd64 ROCm 10.0                                                                                                                                       |
+| `core-verify` | amd64, arm64 | `core-cpu` plus GenMC v0.20 and Spin 6.5.3                                                                                                                                                                 |
+| `sdk-python`  | amd64, arm64 | `core-cpu` plus CPython 3.12, 3.13, 3.14, 3.14t, 3.15 and 3.15t at manylinux paths, uv 0.13.13, auditwheel 6.8.2 and patchelf 0.19.3                                                                        |
+| `sdk-rust`    | amd64, arm64 | `core-cpu` plus Rust 1.100.1 with clippy, rustfmt, and its Armv7 and i686 targets                                                                                                                          |
+| `sdk-wasm`    | amd64, arm64 | `sdk-rust` plus its Wasm targets, Emscripten 7.0.1, Node 26.14.0, WASI SDK 34, Wasmtime 51.0.0 and 36.0.23 LTS, Wasmer 7.5.0 and wasm-tools 1.263.0                                                        |
+| `sdk-android` | amd64        | `sdk-rust` plus its Android targets and Android NDK r29 for API level 28                                                                                                                                   |
 
 Each image has one command:
 
 ```sh
-docker run --rm -v "$PWD:/work" -w /work ghcr.io/ashvardanian/fatwheels:cpu python3 -m pytest test/conventions.py -m cpu
-docker run --rm -v "$PWD:/work" -w /work ghcr.io/ashvardanian/fatwheels:gpu python3 -m pytest test/conventions.py -m "cuda or rocm"
+docker run --rm -v "$PWD:/work" -w /work ghcr.io/ashvardanian/fatwheels:core-cpu python3 -m pytest test/conventions.py -m cpu
+docker run --rm -v "$PWD:/work" -w /work ghcr.io/ashvardanian/fatwheels:core-gpu python3 -m pytest test/conventions.py -m "cuda or rocm"
 python3 -m pytest test/conventions.py --run-devices # on the host, where the GPU drivers are
 ```
 
-The `cpu` checks build x86 natively, run Skylake and Sapphire Rapids under SDE, and run AArch64 under QEMU with SVE and SME on and off.
+The `core-cpu` checks build x86 natively, run Skylake and Sapphire Rapids under SDE, and run AArch64 under QEMU with SVE and SME on and off.
 Intel's licence allows redistributing SDE unmodified, and its notices ship in `/opt/sde/Licenses`.
-AMD publishes ROCm for x86-64 alone, so the Arm `gpu` image carries CUDA only, and Google publishes the NDK's host tools for x86-64 alone, so `android` is amd64 only.
+AMD publishes ROCm for x86-64 alone, so the Arm `core-gpu` image carries CUDA only, and Google publishes the NDK's host tools for x86-64 alone, so `sdk-android` is amd64 only.
 Every SDK's headers ship whole, as Clang's CUDA prelude includes SDK headers no project calls, and trims drop only the libraries and binaries no project links.
 Each image's build ends by building a small shared library with every compiler it ships, natively, against each sysroot and for each GPU vendor, so a missing header fails the image's build, never a job.
-NVCC's front end rejects libstdc++ 15's `<atomic>` under a Clang 23 host, so `gpu` sets `CUDAHOSTCXX=clang++-22`, and GenMC v0.20 in `verify` does not compile against LLVM 23.
-Each image names its compilers, so a CMake build inside needs no compiler flags: `cpu` sets `CC=clang` and `CXX=clang++` with Clang 23's tools first on `PATH`, `gpu` sets Clang 22 for C, C++ and NVCC's host and, on amd64, ROCm's Clang for HIP, and `manylinux` puts GCC 15 first.
+NVCC's front end rejects libstdc++ 15's `<atomic>` under a Clang 23 host, so `core-gpu` sets `CUDAHOSTCXX=clang++-22`, and GenMC v0.20 in `core-verify` does not compile against LLVM 23.
+Each image names its compilers, so a CMake build inside needs no compiler flags: `core-cpu` sets `CC=clang` and `CXX=clang++` with Clang 23's tools first on `PATH`, `core-gpu` sets Clang 22 for C, C++ and NVCC's host and, on amd64, ROCm's Clang for HIP, and `sdk-python` sets the portable Clang of its architecture.
 A job wanting another compiler sets `CC` and `CXX`.
-`rust` names Cargo's linker for each Linux target it carries, and `android` names Cargo's linker and the `cc` crate's C and C++ compilers for each Android target, through the NDK's Clang at API level 28.
-`cpu` also carries an RV32 glibc sysroot in `/opt/riscv32`, which no distribution packages: Clang builds against it with `--target=riscv32-unknown-linux-gnu --sysroot=/opt/riscv32/sysroot --gcc-toolchain=/opt/riscv32 -fuse-ld=lld`, and `qemu-riscv32 -L /opt/riscv32/sysroot` runs the result.
-`cpu` also carries a FreeBSD 15 sysroot in `/opt/freebsd`, as FreeBSD packages no CMake at the floor: Clang builds against it with `--target=x86_64-unknown-freebsd15 --sysroot=/opt/freebsd -fuse-ld=lld`, and a FreeBSD VM runs the result.
-Every pin is an `ARG`: `UBUNTU`, `ROCM` and `LLVM` at the top of the file, and `QEMU_VERSION`, `SDE_VERSION`, `RISCV32_RELEASE`, `FREEBSD_RELEASE`, `GCC_VERSION`, `CMAKE_VERSION`, `GENMC_COMMIT`, `SPIN_COMMIT`, `CUDA`, `LLVM_FLOOR`, `RUST`, `RUSTUP_VERSION`, `EMSCRIPTEN`, `EMSDK_COMMIT`, `WASI_SDK`, `WASMTIME`, `WASMTIME_THREADS`, `WASMER`, `NDK`, `ANDROID_API` and `NINJA_VERSION` in their stages, except the manylinux bases, pinned by digest in their `FROM` lines.
+`sdk-rust` names Cargo's linker for each Linux target it carries, and `sdk-android` names Cargo's linker and the `cc` crate's C and C++ compilers for each Android target, through the NDK's Clang at API level 28.
+`core-cpu` also carries an RV32 glibc sysroot in `/opt/riscv32`, which no distribution packages: Clang builds against it with `--target=riscv32-unknown-linux-gnu --sysroot=/opt/riscv32/sysroot --gcc-toolchain=/opt/riscv32 -fuse-ld=lld`, and `qemu-riscv32 -L /opt/riscv32/sysroot` runs the result.
+`core-cpu` also carries a FreeBSD 15 sysroot in `/opt/freebsd`, as FreeBSD packages no CMake at the floor: Clang builds against it with `--target=x86_64-unknown-freebsd15 --sysroot=/opt/freebsd -fuse-ld=lld`, and a FreeBSD VM runs the result.
+`core-cpu` also carries glibc 2.28 sysroots in `/opt/portable/<arch>` for x86_64, aarch64, ppc64le and s390x, from AlmaLinux 8 with gcc-toolset-15's `libstdc++` and LLVM's `libomp`, and for riscv64 Ubuntu 24.04's glibc 2.39 with GCC 14's `libstdc++` and LLVM 18's `libomp`.
+Each has its own compiler name, `<arch>-portable-linux-gnu-clang` and `-clang++`, whose Clang config file names the target, sysroot and GCC installation, so `CC` and `CXX` alone select it.
+Their kernel uapi headers link to Ubuntu 26.04's, as those only fix constants and syscall numbers, never a library version.
+`fatwheels-portable-check` fails unless every given ELF needs only libraries, and symbol versions of them, that its architecture's sysroot defines.
+The build takes each pin from an `ARG`, including `UBUNTU`, `ROCM`, `LLVM` and `LLVM_APT_VERSION` at the top of the file, and `QEMU_VERSION`, `SDE_VERSION`, `RISCV32_RELEASE`, `FREEBSD_RELEASE`, `GCC_VERSION`, `CMAKE_VERSION`, `GENMC_COMMIT`, `SPIN_COMMIT`, `CUDA`, `LLVM_FLOOR`, `RUST`, `RUSTUP_VERSION`, `EMSCRIPTEN`, `EMSDK_COMMIT`, `NODE`, `WASM_TOOLS`, `WASI_SDK`, `WASMTIME`, `WASMTIME_THREADS`, `WASMER`, `NDK`, `ANDROID_API`, `UV`, `PYTHONS`, `AUDITWHEEL` and `PATCHELF` in their stages, except the AlmaLinux 8 and Ubuntu 24.04 bases of the portable sysroots, pinned by digest in their `FROM` lines.
 
 ## Publishing
 
-The `Images` workflow builds every image natively on x86-64 and Arm runners, `android` on x86-64 alone, whenever `main` changes the `Dockerfile`, and on demand.
-The backend images build first, then `rust` over the `cpu` image just pushed, then `wasm` and `android` over that `rust`, so the SDK images reuse `cpu`'s layers rather than rebuilding them.
+The `Images` workflow builds every image natively on x86-64 and Arm runners, `sdk-android` on x86-64 alone, whenever `main` changes the `Dockerfile`, and on demand.
+`core-cpu` builds first, then `core-gpu`, `core-verify`, `sdk-python` and `sdk-rust` over the `core-cpu` image just pushed, then `sdk-wasm` and `sdk-android` over that `sdk-rust`, so every image reuses `core-cpu`'s layers rather than rebuilding them.
 It pushes `<target>-<commit>-<arch>`, then joins the architectures each image was built for into `<target>-<commit>` and `<target>`, and lists each digest in the run's summary for workflows to pin.
 A registry cache per target and architecture and timestamps pinned to the commit keep unchanged stages byte-identical, so a bumped pin uploads only the layers it changes.
