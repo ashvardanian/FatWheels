@@ -15,7 +15,7 @@
             "displayName": "Clang at the compiler's own floor, where every capability comes from a probe",
             "inherits": "base",
             "cacheVariables": {
-                "CMAKE_C_COMPILER": "clang-23"
+                "CMAKE_C_COMPILER": "clang"
             }
         },
         {
@@ -23,7 +23,7 @@
             "displayName": "GCC at x86-64-v3, whose predefines already enable Haswell",
             "inherits": "base",
             "cacheVariables": {
-                "CMAKE_C_COMPILER": "gcc-15",
+                "CMAKE_C_COMPILER": "gcc",
                 "FATWHEELS_MARCH": "x86-64-v3"
             }
         },
@@ -62,7 +62,7 @@
             "displayName": "ROCm's Clang for CDNA3",
             "inherits": "base",
             "cacheVariables": {
-                "CMAKE_C_COMPILER": "clang-23",
+                "CMAKE_C_COMPILER": "clang",
                 "CMAKE_HIP_COMPILER": "/opt/rocm/llvm/bin/clang++",
                 "CMAKE_PREFIX_PATH": "/opt/rocm",
                 "FATWHEELS_ROCM_ARCH": "gfx942"

@@ -204,7 +204,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 COPY --from=scripts /install-llvm /usr/local/bin/install-llvm
 COPY --from=scripts /dpkg-excludes /etc/dpkg/dpkg.cfg.d/fatwheels
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl gnupg git ninja-build make python3 python3-pytest xz-utils binutils cmake-format \
+        ca-certificates curl gnupg git ninja-build make python3 python3-pytest xz-utils binutils patchelf cmake-format \
         gcc-15 g++-15 "clang-${LLVM_FLOOR}" "lld-${LLVM_FLOOR}" "libc++-${LLVM_FLOOR}-dev" "libc++abi-${LLVM_FLOOR}-dev" \
         libblocksruntime-dev pkg-config $([ "$(uname -m)" = x86_64 ] && echo qemu-system-x86) && \
     LLVM_APT_VERSION="${LLVM_APT_VERSION}" install-llvm "${LLVM}" && \
@@ -224,13 +224,13 @@ RUN native=$(uname -m | tr _ -) && \
         [ "$triple" = "$native" ] || packages="$packages g++-15-$triple-linux-gnu"; \
     done && \
     packages="$packages g++-15-arm-linux-gnueabihf g++-15-i686-linux-gnu g++-15-s390x-linux-gnu g++-15-powerpc-linux-gnu" && \
-    packages="$packages g++-16-loongarch64-linux-gnu g++-16-powerpc64le-linux-gnu g++-16-arm-linux-gnueabihf" && \
+    packages="$packages g++-16-loongarch64-linux-gnu g++-16-powerpc64le-linux-gnu g++-16-arm-linux-gnueabihf g++-16-riscv64-linux-gnu" && \
     apt-get update && apt-get install -y --no-install-recommends $packages && \
     strip --strip-unneeded /usr/libexec/gcc-cross/*/*/cc1 /usr/libexec/gcc-cross/*/*/cc1plus /usr/libexec/gcc-cross/*/*/lto1 && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=qemu /opt/qemu/bin/ /usr/local/bin/
 RUN for emulator in /usr/local/bin/qemu-*; do ln -s "${emulator##*/}" "${emulator}-static"; done && \
-    for pair in loongarch64-linux-gnu:loongarch64 powerpc64le-linux-gnu:ppc64le arm-linux-gnueabihf:arm; do \
+    for pair in loongarch64-linux-gnu:loongarch64 powerpc64le-linux-gnu:ppc64le arm-linux-gnueabihf:arm riscv64-linux-gnu:riscv64; do \
         triple=${pair%:*} && \
         printf '%s\n' '#include <format>' 'int main() { return std::format("{}", 23) != "23"; }' | \
             "$triple-g++-16" -std=c++23 -x c++ - -o /tmp/cross && \

@@ -21,7 +21,7 @@ if (NOT DEFINED AARCH64_QEMU_CPU)
 endif ()
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES AARCH64_TRIPLE AARCH64_QEMU_CPU)
 
-find_program(fatwheels_clang_ NAMES clang-23 clang REQUIRED)
+find_program(fatwheels_clang_ NAMES clang REQUIRED)
 set(CMAKE_C_COMPILER "${fatwheels_clang_}")
 set(CMAKE_C_COMPILER_TARGET "${AARCH64_TRIPLE}")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld -static")
